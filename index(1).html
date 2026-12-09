@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cipherdesk: chain encodings and ciphers in your browser</title>
+<style>
+:root{--bg:#f3f1f7;--panel:#fff;--ink:#231b33;--muted:#615873;--line:#d6d0e2;--accent:#5b3fd1;--accent-ink:#fff;--bad:#b3261e;--mono:ui-monospace,"Cascadia Code","SF Mono",Menlo,Consolas,monospace;--sans:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#17131f;--panel:#221c2e;--ink:#ece8f5;--muted:#a69cba;--line:#3a3150;--accent:#a994ff;--accent-ink:#1a1230;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans)}
+main{max-width:780px;margin:0 auto;padding:40px 20px 64px}
+h1{font-size:2rem;margin:0 0 6px;letter-spacing:-.02em}
+h2{font-size:1.05rem;margin:28px 0 10px}
+.sub{color:var(--muted);margin:0 0 24px;max-width:62ch}
+textarea,select,input[type=number]{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;font:15px var(--mono);padding:9px 11px}
+textarea{width:100%;min-height:100px;resize:vertical}
+select{font-family:var(--sans)}
+input[type=number]{width:5rem}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn{background:var(--accent);color:var(--accent-ink);border:0;border-radius:6px;padding:8px 14px;font:inherit;font-size:14px;cursor:pointer}
+.btn.ghost{background:none;color:var(--accent);border:1px solid var(--line)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 0}
+ol{list-style:none;margin:0;padding:0 0 0 18px;border-left:2px solid var(--line)}
+li.step{position:relative;padding:0 0 18px 22px}
+li.step::before{content:attr(data-n);position:absolute;left:-31px;top:0;width:28px;height:28px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font:600 13px/28px var(--sans);text-align:center}
+.ctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ctl .x{margin-left:auto}
+pre{margin:8px 0 0;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;font:13.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-all;max-height:200px;overflow:auto}
+pre.err{border-color:var(--bad);color:var(--bad)}
+pre.skip{opacity:.5}
+#final{min-height:48px}
+.empty{color:var(--muted);padding:6px 0 18px 4px}
+.hint{color:var(--muted);font-size:14px;margin:10px 0 0}
+footer{margin-top:36px;color:var(--muted);font-size:14px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Cipherdesk</h1>
+<p class="sub">Paste some text, then chain steps to encode or decode it. Each step shows its own output, so you can see where a puzzle turns into something readable. Everything runs locally in your browser.</p>
+
+<label for="inp"><b>Input</b></label>
+<textarea id="inp" placeholder="Paste Base64, hex, a URL-encoded string, binary, or plain text" spellcheck="false"></textarea>
+<div class="bar">
+<button class="btn" id="guess" type="button">Guess the encoding</button>
+<button class="btn ghost" id="ex" type="button">Try an example</button>
+<button class="btn ghost" id="clr" type="button">Clear</button>
+</div>
+<p class="hint" id="msg" aria-live="polite"></p>
+
+<h2>Steps</h2>
+<ol id="steps"></ol>
+<div class="empty" id="none">No steps yet. Add one, or use "Guess the encoding".</div>
+<button class="btn ghost" id="add" type="button">Add a step</button>
+
+<h2>Result</h2>
+<pre id="final" aria-live="polite"></pre>
+<div class="bar"><button class="btn ghost" id="copy" type="button">Copy result</button></div>
+
+<footer>Encoding is not encryption. Base64 and hex hide nothing, and Caesar and ROT13 are trivially broken. They are useful for puzzles and for reading data, never for protecting secrets.</footer>
+</main>
+
+<script>
+/*PURE*/
+var OPS={
+ b64d:{label:"Base64 decode",err:"Not valid Base64 text.",run:function(s){var bin=atob(s.trim().replace(/\s+/g,"").replace(/-/g,"+").replace(/_/g,"/"));return utf8(Uint8Array.from(bin,function(c){return c.charCodeAt(0)}))}},
+ b64e:{label:"Base64 encode",run:function(s){var bin="";new TextEncoder().encode(s).forEach(function(x){bin+=String.fromCharCode(x)});return btoa(bin)}},
+ hexd:{label:"Hex decode",err:"Not valid hex. Use pairs of 0-9 and a-f.",run:function(s){var h=s.replace(/0x|[\s:,]/gi,"");if(!/^[0-9a-fA-F]*$/.test(h)||h.length%2)throw 0;var b=[];for(var i=0;i<h.length;i+=2)b.push(parseInt(h.substr(i,2),16));return utf8(Uint8Array.from(b))}},
+ hexe:{label:"Hex encode",run:function(s){return Array.from(new TextEncoder().encode(s)).map(function(b){return b.toString(16).padStart(2,"0")}).join("")}},
+ urld:{label:"URL decode",err:"Not valid URL encoding.",run:function(s){return decodeURIComponent(s.replace(/\+/g," "))}},
+ urle:{label:"URL encode",run:function(s){return encodeURIComponent(s)}},
+ bind:{label:"Binary decode",err:"Not valid binary. Use groups of eight 0s and 1s.",run:function(s){var b=s.replace(/\s+/g,"");if(!/^[01]+$/.test(b)||b.length%8)throw 0;var o=[];for(var i=0;i<b.length;i+=8)o.push(parseInt(b.substr(i,8),2));return utf8(Uint8Array.from(o))}},
+ bine:{label:"Binary encode",run:function(s){return Array.from(new TextEncoder().encode(s)).map(function(b){return b.toString(2).padStart(8,"0")}).join(" ")}},
+ rot13:{label:"ROT13",run:function(s){return shift(s,13)}},
+ caesar:{label:"Caesar shift",param:3,run:function(s,n){return shift(s,n)}},
+ atbash:{label:"Atbash",run:function(s){return s.replace(/[a-z]/gi,function(c){var b=c<"a"?65:97;return String.fromCharCode(b+25-(c.charCodeAt(0)-b))})}},
+ rev:{label:"Reverse",run:function(s){return Array.from(s).reverse().join("")}}
+};
+function utf8(bytes){return new TextDecoder("utf-8",{fatal:true}).decode(bytes)}
+function shift(s,n){n=((parseInt(n,10)||0)%26+26)%26;return s.replace(/[a-z]/gi,function(c){var b=c<"a"?65:97;return String.fromCharCode((c.charCodeAt(0)-b+n)%26+b)})}
+function runStep(step,s){var op=OPS[step.op];try{return {ok:true,out:op.run(s,step.param)}}catch(e){return {ok:false,err:op.err||"This step could not process its input."}}}
+function runAll(input,steps){
+ var cur=input,res=[],failed=false;
+ steps.forEach(function(st){
+  if(failed){res.push({skip:true});return}
+  var r=runStep(st,cur);
+  if(r.ok){cur=r.out}else{failed=true}
+  res.push(r);
+ });
+ return {res:res,final:failed?null:cur};
+}
+function printable(t){return t.length>0&&/^[\x09\x0a\x0d\x20-\x7e\u00a0-\uffff]*$/.test(t)}
+function guessOne(s){
+ var t=s.trim();if(!t)return null;
+ var tests=[["bind",/^[01\s]{8,}$/],["hexd",/^(0x)?([0-9a-fA-F]{2}[\s:]?){2,}$/],["urld",/%[0-9a-fA-F]{2}/],["b64d",/^[A-Za-z0-9+\/_-]{8,}={0,2}$/]];
+ for(var i=0;i<tests.length;i++){
+  if(tests[i][1].test(t)){var r=runStep({op:tests[i][0]},t);if(r.ok&&printable(r.out)&&r.out!==t)return tests[i][0]}
+ }
+ return null;
+}
+function guessChain(s){
+ var steps=[],cur=s;
+ for(var i=0;i<6;i++){var k=guessOne(cur);if(!k)break;steps.push({op:k,param:OPS[k].param});cur=runStep({op:k},cur).out}
+ return steps;
+}
+/*END*/
+
+(function(){
+"use strict";
+var $=function(id){return document.getElementById(id)};
+var steps=[];
+var list=$("steps");
+
+function build(){
+ list.innerHTML="";
+ $("none").hidden=steps.length>0;
+ steps.forEach(function(st,i){
+  var li=document.createElement("li");li.className="step";li.dataset.n=i+1;
+  var ctl=document.createElement("div");ctl.className="ctl";
+  var sel=document.createElement("select");sel.setAttribute("aria-label","Step "+(i+1)+" operation");
+  Object.keys(OPS).forEach(function(k){var o=document.createElement("option");o.value=k;o.textContent=OPS[k].label;if(k===st.op)o.selected=true;sel.appendChild(o)});
+  sel.addEventListener("change",function(){st.op=sel.value;st.param=OPS[st.op].param;build()});
+  ctl.appendChild(sel);
+  if(OPS[st.op].param!==undefined){
+   var n=document.createElement("input");n.type="number";n.min="1";n.max="25";n.value=st.param;n.setAttribute("aria-label","Shift amount");
+   n.addEventListener("input",function(){st.param=n.value;update()});
+   ctl.appendChild(n);
+  }
+  var x=document.createElement("button");x.type="button";x.className="btn ghost x";x.textContent="Remove";
+  x.addEventListener("click",function(){steps.splice(i,1);build()});
+  ctl.appendChild(x);
+  var pre=document.createElement("pre");pre.id="out"+i;
+  li.appendChild(ctl);li.appendChild(pre);list.appendChild(li);
+ });
+ update();
+}
+function update(){
+ var r=runAll($("inp").value,steps);
+ r.res.forEach(function(x,i){
+  var pre=$("out"+i);if(!pre)return;
+  pre.className=x.skip?"skip":(x.ok?"":"err");
+  pre.textContent=x.skip?"Skipped because an earlier step failed.":(x.ok?x.out:x.err);
+ });
+ var f=$("final");
+ if(!steps.length){f.className="";f.textContent=$("inp").value}
+ else if(r.final===null){f.className="err";f.textContent="A step failed. Fix the step marked in red."}
+ else{f.className="";f.textContent=r.final}
+}
+$("inp").addEventListener("input",update);
+$("add").addEventListener("click",function(){steps.push({op:"b64d"});build()});
+$("clr").addEventListener("click",function(){$("inp").value="";steps=[];$("msg").textContent="";build()});
+$("guess").addEventListener("click",function(){
+ var g=guessChain($("inp").value);
+ if(g.length){steps=g;$("msg").textContent="Found "+g.length+" layer"+(g.length>1?"s":"")+". Check each step below."}
+ else{steps=[];$("msg").textContent="No obvious encoding. If it looks like scrambled words, try ROT13 or a Caesar shift."}
+ build();
+});
+$("ex").addEventListener("click",function(){
+ var hex=OPS.hexe.run("meet at the lab");
+ $("inp").value=OPS.b64e.run(hex);steps=[];$("msg").textContent="This example has two layers. Press \"Guess the encoding\".";build();
+});
+$("copy").addEventListener("click",function(e){
+ var b=e.target,o=b.textContent,t=$("final").textContent;
+ try{navigator.clipboard.writeText(t).then(function(){b.textContent="Copied";setTimeout(function(){b.textContent=o},1200)},function(){b.textContent="Copy failed";setTimeout(function(){b.textContent=o},1200)})}
+ catch(err){b.textContent="Copy failed";setTimeout(function(){b.textContent=o},1200)}
+});
+build();
+})();
+</script>
+</body>
+</html>
